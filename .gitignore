@@ -1,0 +1,60 @@
+# Java and Maven
+target/
+*.class
+*.jar
+*.war
+*.ear
+*.nar
+dependency-reduced-pom.xml
+pom.xml.versionsBackup
+hs_err_pid*
+
+# Keep Maven Wrapper files in every service
+!mvnw
+!mvnw.cmd
+!**/.mvn/wrapper/**
+
+# Node.js and frontend builds
+node_modules/
+dist/
+build/
+coverage/
+.vite/
+.next/
+*.tsbuildinfo
+
+# IntelliJ IDEA, VS Code, Eclipse, and NetBeans
+.idea/
+*.iml
+*.ipr
+*.iws
+out/
+.vscode/
+.classpath
+.project
+.settings/
+nbproject/private/
+
+# Local environment and secrets
+.env
+.env.*
+.envrc
+!.env.example
+secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+
+# Operating system files
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
+
+# Logs
+logs/
+*.log
+*.log.*
