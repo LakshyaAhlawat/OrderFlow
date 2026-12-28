@@ -2,7 +2,7 @@
 
 OrderFlow is an event-driven platform for managing orders and coordinating fulfillment across distributed services.
 
-**Under development.** The Order Service creates and retrieves orders using PostgreSQL. All new orders start as `PENDING`. Event publishing, fulfillment, and the remaining services are planned.
+**Under development.** The Order Service creates and retrieves orders using PostgreSQL. All new orders start as `PENDING`. The Inventory Service records available stock and supports restocking. Event publishing, fulfillment, and the remaining services are planned.
 
 ## Run the Order Service locally
 
@@ -17,7 +17,7 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 notepad .env
 ```
 
-Set `POSTGRES_USER` and `POSTGRES_PASSWORD` in the file and save it. Use a simple lowercase username and a long, random alphanumeric password. Use unquoted values with no spaces around `=` so both Compose and Spring read them identically. Keep `.env` private. Existing shell environment variables take precedence, so clear any conflicting values before starting.
+Set `POSTGRES_USER` and `POSTGRES_PASSWORD` for orders and `INVENTORY_POSTGRES_USER` and `INVENTORY_POSTGRES_PASSWORD` for inventory. Compose validates all four variables even when starting one database. Use separate credentials with simple lowercase usernames and long, random alphanumeric passwords. Use unquoted values with no spaces around `=` so both Compose and Spring read them identically. Keep `.env` private. Existing shell environment variables take precedence, so clear any conflicting values before starting.
 
 Compose loads the root `.env` automatically. Spring imports the same file as Java properties relative to the service directory. Start PostgreSQL 16 from the root.
 
@@ -63,6 +63,65 @@ Set-Location .\services\order-service
 ```
 
 Testcontainers starts isolated PostgreSQL 16 instances for the integration tests. No local credentials, root `.env`, or running Compose database are required.
+
+## Run the Inventory Service locally
+
+The Inventory Service manages one stock record per product. Phase A supports creation, lookup, listing, and restocking. Reserved quantity starts at zero. The service runs independently of the Order Service.
+
+### Configure and start PostgreSQL
+
+Use JDK 21 and Docker Desktop with Linux containers. Follow [Configure PostgreSQL](#configure-postgresql) above from the repository root. If you already have a root `.env`, add `INVENTORY_POSTGRES_USER` and `INVENTORY_POSTGRES_PASSWORD` without replacing your order credentials.
+
+PostgreSQL 16 serves `orderflow_inventory` at `127.0.0.1:5434`. The `inventory-db-data` volume stores inventory separately from orders. Credentials initialize the database on first use.
+
+```powershell
+docker compose config --quiet
+docker compose up -d --wait inventory-db
+Set-Location .\services\inventory-service
+.\mvnw.cmd spring-boot:run
+```
+
+Flyway creates the inventory table and Hibernate validates it. Check health in a second PowerShell window with `Invoke-RestMethod http://localhost:8082/actuator/health`. Press Ctrl+C to stop the application. From the root, `docker compose stop inventory-db` stops PostgreSQL and keeps the volume.
+
+### Inventory API
+
+| Method | Path | Success |
+| --- | --- | --- |
+| POST | `/api/v1/inventory` | 201 with the new record and its location |
+| GET | `/api/v1/inventory/{productId}` | 200 with one record |
+| GET | `/api/v1/inventory` | 200 sorted by ascending product ID |
+| POST | `/api/v1/inventory/{productId}/restock` | 200 with the updated record |
+
+Create a product with a nonblank ID of up to 100 characters and a nonnegative integer quantity.
+
+```json
+{"productId":"MACBOOK-PRO","quantity":10}
+```
+
+Restock it with a positive integer quantity.
+
+```json
+{"quantity":5}
+```
+
+```powershell
+$url = 'http://localhost:8082/api/v1/inventory'
+Invoke-RestMethod -Method Post -Uri $url -ContentType 'application/json' -Body '{"productId":"MACBOOK-PRO","quantity":10}'
+Invoke-RestMethod "$url/MACBOOK-PRO"
+Invoke-RestMethod -Method Post -Uri "$url/MACBOOK-PRO/restock" -ContentType 'application/json' -Body '{"quantity":5}'
+Invoke-RestMethod $url
+```
+
+Invalid requests return 400. Missing products return 404. Duplicate creation and restocks that would exceed 2,147,483,647 available units return 409 and leave stock unchanged.
+
+### Run the Inventory Service tests
+
+From the repository root with Docker running, use the Maven Wrapper. The test profile skips the root `.env` import. Testcontainers supplies isolated PostgreSQL 16 databases.
+
+```powershell
+Set-Location .\services\inventory-service
+.\mvnw.cmd clean verify
+```
 
 ## Business problem
 
