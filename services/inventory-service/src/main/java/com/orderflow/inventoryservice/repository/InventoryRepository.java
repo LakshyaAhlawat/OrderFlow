@@ -20,7 +20,28 @@ public interface InventoryRepository extends JpaRepository<Inventory, String> {
 	@Query(value = """
 			UPDATE inventory
 			SET available_quantity = available_quantity + :quantity, updated_at = clock_timestamp()
-			WHERE product_id = :productId AND available_quantity <= 2147483647 - :quantity
+			WHERE product_id = :productId
+			  AND CAST(available_quantity AS bigint) + CAST(reserved_quantity AS bigint) + :quantity <= 2147483647
 			""", nativeQuery = true)
 	int restock(String productId, int quantity);
+
+	@Modifying(clearAutomatically = true)
+	@Query(value = """
+			UPDATE inventory
+			SET available_quantity = available_quantity - :quantity,
+			    reserved_quantity = reserved_quantity + :quantity,
+			    updated_at = clock_timestamp()
+			WHERE product_id = :productId AND available_quantity >= :quantity
+			""", nativeQuery = true)
+	int reserve(String productId, int quantity);
+
+	@Modifying(clearAutomatically = true)
+	@Query(value = """
+			UPDATE inventory
+			SET available_quantity = available_quantity + :quantity,
+			    reserved_quantity = reserved_quantity - :quantity,
+			    updated_at = clock_timestamp()
+			WHERE product_id = :productId AND reserved_quantity >= :quantity
+			""", nativeQuery = true)
+	int restore(String productId, int quantity);
 }

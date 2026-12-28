@@ -14,15 +14,22 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
+import com.orderflow.inventoryservice.validation.ValidProductId;
+
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
 	record ApiError(Instant timestamp, int status, String message, String path, Map<String, String> errors) {
 	}
 
-	@ExceptionHandler(InventoryNotFoundException.class)
-	ResponseEntity<ApiError> notFound(InventoryNotFoundException ex, HttpServletRequest request) {
+	@ExceptionHandler({InventoryNotFoundException.class, ReservationNotFoundException.class})
+	ResponseEntity<ApiError> notFound(RuntimeException ex, HttpServletRequest request) {
 		return error(HttpStatus.NOT_FOUND, ex.getMessage(), request, Map.of());
+	}
+
+	@ExceptionHandler(InventoryConsistencyException.class)
+	ResponseEntity<ApiError> inconsistentStock(InventoryConsistencyException ex, HttpServletRequest request) {
+		return error(HttpStatus.INTERNAL_SERVER_ERROR, ex.getMessage(), request, Map.of());
 	}
 
 	@ExceptionHandler(InventoryConflictException.class)
@@ -44,9 +51,30 @@ public class GlobalExceptionHandler {
 		return error(HttpStatus.BAD_REQUEST, "Malformed JSON or invalid request fields", request, Map.of());
 	}
 
-	@ExceptionHandler({MethodArgumentTypeMismatchException.class, HandlerMethodValidationException.class})
-	ResponseEntity<ApiError> invalidId(HttpServletRequest request) {
-		return error(HttpStatus.BAD_REQUEST, "Product ID must be nonblank and at most 100 characters", request, Map.of());
+	@ExceptionHandler(MethodArgumentTypeMismatchException.class)
+	ResponseEntity<ApiError> invalidType(MethodArgumentTypeMismatchException ex, HttpServletRequest request) {
+		return error(HttpStatus.BAD_REQUEST, parameterMessage(ex.getName()), request, Map.of());
+	}
+
+	@ExceptionHandler(HandlerMethodValidationException.class)
+	ResponseEntity<ApiError> invalidParameters(HandlerMethodValidationException ex, HttpServletRequest request) {
+		Map<String, String> fields = new LinkedHashMap<>();
+		for (var result : ex.getParameterValidationResults()) {
+			String name = result.getMethodParameter().getParameterName();
+			if (name != null) {
+				fields.put(name, parameterMessage(name));
+			}
+		}
+		String message = fields.size() == 1 ? fields.values().iterator().next() : "Invalid request parameters";
+		return error(HttpStatus.BAD_REQUEST, message, request, fields);
+	}
+
+	private String parameterMessage(String name) {
+		return switch (name) {
+			case "productId" -> ValidProductId.MESSAGE;
+			case "orderId" -> "Order ID must be a positive integer";
+			default -> "Invalid request parameter";
+		};
 	}
 
 	@ExceptionHandler(org.springframework.dao.DataAccessException.class)

@@ -49,6 +49,7 @@ class InventoryApiIntegrationTest {
 
 	@BeforeEach
 	void clearInventory() {
+		jdbc.update("DELETE FROM inventory_reservations");
 		jdbc.update("DELETE FROM inventory");
 	}
 
@@ -141,14 +142,45 @@ class InventoryApiIntegrationTest {
 	}
 
 	@Test
-	void rejectsInvalidProductIdsInBodyAndPath() {
-		for (String id : List.of("", "  ", "a".repeat(101))) {
+	void restockCountsReservedStockTowardLimit() {
+		create("P1", Integer.MAX_VALUE - 6);
+		jdbc.update("UPDATE inventory SET reserved_quantity = 5 WHERE product_id = 'P1'");
+		var maximum = client.postForObject(RESTOCK, new RestockRequest(1), InventoryResponse.class);
+		assertThat(maximum.availableQuantity()).isEqualTo(Integer.MAX_VALUE - 5);
+		assertThat(maximum.reservedQuantity()).isEqualTo(5);
+
+		var overflow = client.postForEntity(RESTOCK, new RestockRequest(1), JsonNode.class);
+		assertThat(overflow.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+		assertThat(client.getForObject(PRODUCT, InventoryResponse.class)).isEqualTo(maximum);
+	}
+
+	@Test
+	void acceptsMaximumLengthProductIdAcrossEndpoints() {
+		String id = "Az_9-" + "a".repeat(95);
+		var original = create(id, 1);
+		String path = INVENTORY + "/" + id;
+		assertThat(client.getForObject(path, InventoryResponse.class)).isEqualTo(original);
+		var updated = client.postForObject(path + "/restock", new RestockRequest(1), InventoryResponse.class);
+		assertThat(updated.availableQuantity()).isEqualTo(2);
+	}
+
+	@Test
+	void rejectsInvalidProductIdsInBody() {
+		for (String id : List.of("", "  ", "a".repeat(101), "A/B", "A B", "..", "A?B", "A#B", "A%2FB")) {
 			var response = client.postForEntity(INVENTORY, new CreateInventoryRequest(id, 1), JsonNode.class);
 			assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
 			assertThat(response.getBody().get("errors").has("productId")).isTrue();
 		}
-		String path = INVENTORY + "/" + "a".repeat(101);
-		assertThat(client.getForEntity(path, JsonNode.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+	}
+
+	@Test
+	void rejectsInvalidProductIdsInPath() {
+		String path = INVENTORY + "/A!B";
+		var lookup = client.getForEntity(path, JsonNode.class);
+		assertThat(lookup.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+		assertThat(lookup.getBody().get("message").asText()).contains("Product ID");
+		assertThat(client.getForEntity(INVENTORY + "/" + "a".repeat(101), JsonNode.class).getStatusCode())
+				.isEqualTo(HttpStatus.BAD_REQUEST);
 		assertThat(client.postForEntity(path + "/restock", new RestockRequest(1), JsonNode.class).getStatusCode())
 				.isEqualTo(HttpStatus.BAD_REQUEST);
 	}

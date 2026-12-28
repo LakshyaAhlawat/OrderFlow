@@ -4,8 +4,6 @@ import java.net.URI;
 import java.util.List;
 
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.Size;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -19,6 +17,7 @@ import com.orderflow.inventoryservice.dto.CreateInventoryRequest;
 import com.orderflow.inventoryservice.dto.InventoryResponse;
 import com.orderflow.inventoryservice.dto.RestockRequest;
 import com.orderflow.inventoryservice.service.InventoryService;
+import com.orderflow.inventoryservice.validation.ValidProductId;
 
 @RestController
 @RequestMapping("/api/v1/inventory")
@@ -39,7 +38,7 @@ public class InventoryController {
 	}
 
 	@GetMapping("/{productId}")
-	public InventoryResponse getInventory(@PathVariable @NotBlank @Size(max = 100) String productId) {
+	public InventoryResponse getInventory(@PathVariable @ValidProductId String productId) {
 		return service.getInventory(productId);
 	}
 
@@ -49,7 +48,7 @@ public class InventoryController {
 	}
 
 	@PostMapping("/{productId}/restock")
-	public InventoryResponse restock(@PathVariable @NotBlank @Size(max = 100) String productId,
+	public InventoryResponse restock(@PathVariable @ValidProductId String productId,
 			@Valid @RequestBody RestockRequest request) {
 		return service.restock(productId, request);
 	}

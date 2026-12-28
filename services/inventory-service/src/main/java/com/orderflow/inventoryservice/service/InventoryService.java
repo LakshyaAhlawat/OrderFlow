@@ -46,7 +46,7 @@ public class InventoryService {
 		int updated = repository.restock(productId, request.quantity());
 		InventoryResponse inventory = getInventory(productId);
 		if (updated == 0) {
-			throw new InventoryConflictException("Restock would exceed the maximum available quantity");
+			throw new InventoryConflictException("Restock would exceed the combined available and reserved quantity limit");
 		}
 		return inventory;
 	}
