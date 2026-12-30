@@ -80,7 +80,7 @@ class ReservationApiIntegrationTest {
 		create("P1", 2);
 		var failure = post(RESERVATIONS, REQUEST);
 		assertThat(failure.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-		assertThat(failure.getBody().get("message").asText()).contains("Insufficient");
+		assertThat(failure.getBody().path("code").asText()).isEqualTo("INSUFFICIENT_STOCK");
 		assertCount(0);
 		assertStock("P1", 2, 0);
 		assertThat(post(RESTOCK, new RestockRequest(1)).getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -107,7 +107,9 @@ class ReservationApiIntegrationTest {
 		assertThat(retry.getBody()).isEqualTo(original);
 		for (var different : List.of(new CreateReservationRequest(101L, "P1", 1),
 				new CreateReservationRequest(101L, "P2", 3), new CreateReservationRequest(101L, "MISSING", 3))) {
-			assertThat(post(RESERVATIONS, different).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+			var conflict = post(RESERVATIONS, different);
+			assertThat(conflict.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+			assertThat(conflict.getBody().path("code").asText()).isEqualTo("RESERVATION_MISMATCH");
 		}
 		assertStock("P1", 0, 3);
 		assertStock("P2", 10, 0);

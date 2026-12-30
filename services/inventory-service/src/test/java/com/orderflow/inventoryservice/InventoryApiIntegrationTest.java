@@ -73,6 +73,7 @@ class InventoryApiIntegrationTest {
 		var original = create("P1", 10);
 		var duplicate = client.postForEntity(INVENTORY, new CreateInventoryRequest("P1", 99), JsonNode.class);
 		assertThat(duplicate.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+		assertThat(duplicate.getBody().path("code").asText()).isEqualTo("INVENTORY_ALREADY_EXISTS");
 		assertThat(duplicate.getBody().get("status").asInt()).isEqualTo(409);
 		assertThat(client.getForObject(PRODUCT, InventoryResponse.class)).isEqualTo(original);
 	}
@@ -138,6 +139,7 @@ class InventoryApiIntegrationTest {
 		assertThat(maximum.availableQuantity()).isEqualTo(Integer.MAX_VALUE);
 		var overflow = client.postForEntity(RESTOCK, new RestockRequest(1), JsonNode.class);
 		assertThat(overflow.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+		assertThat(overflow.getBody().path("code").asText()).isEqualTo("STOCK_LIMIT_EXCEEDED");
 		assertThat(client.getForObject(PRODUCT, InventoryResponse.class)).isEqualTo(maximum);
 	}
 
@@ -151,6 +153,7 @@ class InventoryApiIntegrationTest {
 
 		var overflow = client.postForEntity(RESTOCK, new RestockRequest(1), JsonNode.class);
 		assertThat(overflow.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+		assertThat(overflow.getBody().path("code").asText()).isEqualTo("STOCK_LIMIT_EXCEEDED");
 		assertThat(client.getForObject(PRODUCT, InventoryResponse.class)).isEqualTo(maximum);
 	}
 

@@ -19,22 +19,25 @@ import com.orderflow.inventoryservice.validation.ValidProductId;
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
-	record ApiError(Instant timestamp, int status, String message, String path, Map<String, String> errors) {
+	record ApiError(Instant timestamp, int status, String code, String message, String path,
+			Map<String, String> errors) {
 	}
 
 	@ExceptionHandler({InventoryNotFoundException.class, ReservationNotFoundException.class})
 	ResponseEntity<ApiError> notFound(RuntimeException ex, HttpServletRequest request) {
-		return error(HttpStatus.NOT_FOUND, ex.getMessage(), request, Map.of());
+		return error(HttpStatus.NOT_FOUND,
+				ex instanceof ReservationNotFoundException ? "RESERVATION_NOT_FOUND" : "INVENTORY_NOT_FOUND",
+				ex.getMessage(), request, Map.of());
 	}
 
 	@ExceptionHandler(InventoryConsistencyException.class)
 	ResponseEntity<ApiError> inconsistentStock(InventoryConsistencyException ex, HttpServletRequest request) {
-		return error(HttpStatus.INTERNAL_SERVER_ERROR, ex.getMessage(), request, Map.of());
+		return error(HttpStatus.INTERNAL_SERVER_ERROR, "INVENTORY_INCONSISTENT", ex.getMessage(), request, Map.of());
 	}
 
 	@ExceptionHandler(InventoryConflictException.class)
 	ResponseEntity<ApiError> conflict(InventoryConflictException ex, HttpServletRequest request) {
-		return error(HttpStatus.CONFLICT, ex.getMessage(), request, Map.of());
+		return error(HttpStatus.CONFLICT, ex.getCode().name(), ex.getMessage(), request, Map.of());
 	}
 
 	@ExceptionHandler(MethodArgumentNotValidException.class)
@@ -43,17 +46,18 @@ public class GlobalExceptionHandler {
 		for (var field : ex.getBindingResult().getFieldErrors()) {
 			fields.putIfAbsent(field.getField(), field.getDefaultMessage());
 		}
-		return error(HttpStatus.BAD_REQUEST, "Inventory validation failed", request, fields);
+		return error(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Inventory validation failed", request, fields);
 	}
 
 	@ExceptionHandler(HttpMessageNotReadableException.class)
 	ResponseEntity<ApiError> invalidBody(HttpServletRequest request) {
-		return error(HttpStatus.BAD_REQUEST, "Malformed JSON or invalid request fields", request, Map.of());
+		return error(HttpStatus.BAD_REQUEST, "INVALID_REQUEST_BODY",
+				"Malformed JSON or invalid request fields", request, Map.of());
 	}
 
 	@ExceptionHandler(MethodArgumentTypeMismatchException.class)
 	ResponseEntity<ApiError> invalidType(MethodArgumentTypeMismatchException ex, HttpServletRequest request) {
-		return error(HttpStatus.BAD_REQUEST, parameterMessage(ex.getName()), request, Map.of());
+		return error(HttpStatus.BAD_REQUEST, "INVALID_PARAMETER", parameterMessage(ex.getName()), request, Map.of());
 	}
 
 	@ExceptionHandler(HandlerMethodValidationException.class)
@@ -66,7 +70,7 @@ public class GlobalExceptionHandler {
 			}
 		}
 		String message = fields.size() == 1 ? fields.values().iterator().next() : "Invalid request parameters";
-		return error(HttpStatus.BAD_REQUEST, message, request, fields);
+		return error(HttpStatus.BAD_REQUEST, "INVALID_PARAMETER", message, request, fields);
 	}
 
 	private String parameterMessage(String name) {
@@ -79,12 +83,12 @@ public class GlobalExceptionHandler {
 
 	@ExceptionHandler(org.springframework.dao.DataAccessException.class)
 	ResponseEntity<ApiError> databaseError(HttpServletRequest request) {
-		return error(HttpStatus.INTERNAL_SERVER_ERROR, "Unable to process inventory", request, Map.of());
+		return error(HttpStatus.INTERNAL_SERVER_ERROR, "DATABASE_ERROR", "Unable to process inventory", request, Map.of());
 	}
 
-	private ResponseEntity<ApiError> error(HttpStatus status, String message, HttpServletRequest request,
+	private ResponseEntity<ApiError> error(HttpStatus status, String code, String message, HttpServletRequest request,
 			Map<String, String> fields) {
-		ApiError body = new ApiError(Instant.now(), status.value(), message, request.getRequestURI(), fields);
+		ApiError body = new ApiError(Instant.now(), status.value(), code, message, request.getRequestURI(), fields);
 		return ResponseEntity.status(status).body(body);
 	}
 }

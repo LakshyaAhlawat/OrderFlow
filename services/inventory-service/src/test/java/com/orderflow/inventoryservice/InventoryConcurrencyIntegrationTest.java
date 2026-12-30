@@ -14,15 +14,18 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntFunction;
 import java.util.stream.Collectors;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.parallel.Isolated;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -39,14 +42,21 @@ import static org.springframework.boot.test.context.SpringBootTest.WebEnvironmen
 @SpringBootTest(webEnvironment = RANDOM_PORT)
 @Import(PostgresTestConfiguration.class)
 @ActiveProfiles("test")
+@Isolated("Other inventory API tests clear the shared Testcontainers tables")
 @Timeout(120)
 class InventoryConcurrencyIntegrationTest {
 
+	private static final Logger log = LoggerFactory.getLogger(InventoryConcurrencyIntegrationTest.class);
+	private static final AtomicLong NEXT_ORDER_ID = new AtomicLong(1_000_000);
 	private static final int WORKERS = 100;
 	private static final int STOCK = 10;
 	private static final String INVENTORY = "/api/v1/inventory";
 	private static final String RESERVATIONS = INVENTORY + "/reservations";
-	private static final CreateReservationRequest ORDER = new CreateReservationRequest(101L, "P1", 3);
+
+	private final long firstOrderId = NEXT_ORDER_ID.getAndAdd(WORKERS);
+	private final String product = "sale-" + firstOrderId;
+	private final String secondProduct = product + "-second";
+	private final CreateReservationRequest repeatedOrder = new CreateReservationRequest(firstOrderId, product, 3);
 
 	@LocalServerPort
 	private int port;
@@ -65,10 +75,10 @@ class InventoryConcurrencyIntegrationTest {
 			.connectTimeout(Duration.ofSeconds(10))
 			.build();
 
-	@BeforeEach
-	void clearInventory() {
-		jdbc.update("DELETE FROM inventory_reservations");
-		jdbc.update("DELETE FROM inventory");
+	@AfterEach
+	void clearScenario() {
+		jdbc.update("DELETE FROM inventory_reservations WHERE product_id IN (?, ?)", product, secondProduct);
+		jdbc.update("DELETE FROM inventory WHERE product_id IN (?, ?)", product, secondProduct);
 	}
 
 	@AfterEach
@@ -83,46 +93,48 @@ class InventoryConcurrencyIntegrationTest {
 
 	@Test
 	void flashSale() throws Exception {
-		create("P1");
-		var results = runTogether(i -> new CreateReservationRequest(i + 1L, "P1", 1), RESERVATIONS);
+		create(product);
+		var results = runTogether(i -> new CreateReservationRequest(firstOrderId + i, product, 1), RESERVATIONS);
 
-		assertSoldOut(results, "P1", 90);
+		assertSoldOut(results, product, 90);
 		assertReservationCount(10);
 	}
 
 	@Test
 	void concurrentIdempotency() throws Exception {
-		create("P1");
-		var results = runTogether(i -> ORDER, RESERVATIONS);
+		create(product);
+		var results = runTogether(i -> repeatedOrder, RESERVATIONS);
 
-		assertResponses(results, "P1", Map.of(201, 1L, 200, 99L), "RESERVED");
-		assertStock("P1", 7, 3);
-		assertThat(storedOrders("P1", 3, "RESERVED")).containsExactly(ORDER.orderId());
+		assertResponses(results, product, Map.of(201, 1L, 200, 99L), "RESERVED");
+		assertStock(product, 7, 3);
+		assertThat(storedOrders(product, 3, "RESERVED")).containsExactly(repeatedOrder.orderId());
 		assertReservationCount(1);
 	}
 
 	@Test
 	void concurrentRelease() throws Exception {
-		create("P1");
-		assertThat(post(RESERVATIONS, ORDER).statusCode()).isEqualTo(201);
-		assertStock("P1", 7, 3);
-		var results = runTogether(i -> ORDER, RESERVATIONS + "/" + ORDER.orderId() + "/release");
+		create(product);
+		assertThat(post(RESERVATIONS, repeatedOrder).statusCode()).isEqualTo(201);
+		assertStock(product, 7, 3);
+		var results = runTogether(i -> repeatedOrder,
+				RESERVATIONS + "/" + repeatedOrder.orderId() + "/release");
 
-		assertResponses(results, "P1", Map.of(200, 100L), "RELEASED");
-		assertStock("P1", 10, 0);
-		assertThat(storedOrders("P1", 3, "RELEASED")).containsExactly(ORDER.orderId());
+		assertResponses(results, product, Map.of(200, 100L), "RELEASED");
+		assertStock(product, 10, 0);
+		assertThat(storedOrders(product, 3, "RELEASED")).containsExactly(repeatedOrder.orderId());
 		assertReservationCount(1);
 	}
 
 	@Test
 	void independentProducts() throws Exception {
-		create("P1");
-		create("P2");
-		var results = runTogether(i -> new CreateReservationRequest(i + 1L, i % 2 == 0 ? "P1" : "P2", 1),
+		create(product);
+		create(secondProduct);
+		var results = runTogether(
+				i -> new CreateReservationRequest(firstOrderId + i, i % 2 == 0 ? product : secondProduct, 1),
 				RESERVATIONS);
 
-		assertSoldOut(results, "P1", 40);
-		assertSoldOut(results, "P2", 40);
+		assertSoldOut(results, product, 40);
+		assertSoldOut(results, secondProduct, 40);
 		assertReservationCount(20);
 	}
 
@@ -196,12 +208,12 @@ class InventoryConcurrencyIntegrationTest {
 
 	private void assertResponses(List<Result> results, String productId, Map<Integer, Long> expected, String status) {
 		var counts = results.stream().collect(Collectors.groupingBy(Result::status, Collectors.counting()));
-		System.out.printf("%s HTTP counts %s%n", productId, counts);
+		log.info("productId={} HTTP counts={}", productId, counts);
 		assertThat(counts).as(productId).isEqualTo(expected);
 		for (var result : results) {
 			var body = result.body();
 			if (result.status() == 409) {
-				assertThat(body.path("message").asText()).isEqualTo("Insufficient stock for product " + productId);
+				assertThat(body.path("code").asText()).isEqualTo("INSUFFICIENT_STOCK");
 			} else {
 				assertThat(body.path("orderId").asLong()).isEqualTo(result.order().orderId());
 				assertThat(body.path("productId").asText()).isEqualTo(productId);
@@ -214,7 +226,7 @@ class InventoryConcurrencyIntegrationTest {
 	private void assertStock(String productId, int expectedAvailable, int expectedReserved) {
 		var stock = jdbc.queryForMap("SELECT available_quantity, reserved_quantity FROM inventory WHERE product_id = ?",
 				productId);
-		System.out.printf("%s DB stock %s%n", productId, stock);
+		log.info("productId={} DB stock={}", productId, stock);
 		int available = (int) stock.get("available_quantity");
 		int reserved = (int) stock.get("reserved_quantity");
 		assertThat(available).isNotNegative().isEqualTo(expectedAvailable);
@@ -230,6 +242,7 @@ class InventoryConcurrencyIntegrationTest {
 	}
 
 	private void assertReservationCount(int expected) {
-		assertThat(jdbc.queryForObject("SELECT count(*) FROM inventory_reservations", Integer.class)).isEqualTo(expected);
+		assertThat(jdbc.queryForObject("SELECT count(*) FROM inventory_reservations WHERE product_id IN (?, ?)",
+				Integer.class, product, secondProduct)).isEqualTo(expected);
 	}
 }

@@ -14,6 +14,9 @@ import com.orderflow.inventoryservice.exception.ReservationNotFoundException;
 import com.orderflow.inventoryservice.repository.InventoryRepository;
 import com.orderflow.inventoryservice.repository.ReservationRepository;
 
+import static com.orderflow.inventoryservice.exception.InventoryConflictException.Code.INSUFFICIENT_STOCK;
+import static com.orderflow.inventoryservice.exception.InventoryConflictException.Code.RESERVATION_MISMATCH;
+
 @Service
 @Transactional(readOnly = true)
 public class ReservationService {
@@ -37,13 +40,15 @@ public class ReservationService {
 			var existing = reservations.findById(request.orderId())
 					.orElseThrow(() -> new InventoryNotFoundException(request.productId()));
 			if (!existing.getProductId().equals(request.productId()) || !existing.getQuantity().equals(request.quantity())) {
-				throw new InventoryConflictException("Order already has a reservation with a different product or quantity");
+				throw new InventoryConflictException(RESERVATION_MISMATCH,
+					"Order already has a reservation with a different product or quantity");
 			}
 			return new ReservationResult(ReservationResponse.from(existing), false);
 		}
 
 		if (inventory.reserve(request.productId(), request.quantity()) != 1) {
-			throw new InventoryConflictException("Insufficient stock for product " + request.productId());
+			throw new InventoryConflictException(INSUFFICIENT_STOCK,
+					"Insufficient stock for product " + request.productId());
 		}
 		return new ReservationResult(getReservation(request.orderId()), true);
 	}

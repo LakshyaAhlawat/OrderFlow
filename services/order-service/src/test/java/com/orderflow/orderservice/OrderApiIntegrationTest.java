@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -118,6 +119,26 @@ class OrderApiIntegrationTest {
 	@Test
 	void reportsLongFieldsAndMissingQuantity() {
 		assertInvalidFields(new CreateOrderRequest("a".repeat(101), "b".repeat(101), null));
+	}
+
+	@ParameterizedTest
+	@NullSource
+	@ValueSource(strings = {"P/1", "P 1", "P.1", "P\u00e9"})
+	void rejectsProductIdsUnsupportedByInventory(String productId) {
+		var request = new CreateOrderRequest("C1", productId, 1);
+		var response = client.postForEntity(ORDERS, request, JsonNode.class);
+		assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+		assertThat(response.getBody().path("errors").has("productId")).isTrue();
+		assertThat(jdbc.queryForObject("SELECT count(*) FROM orders", Integer.class)).isZero();
+	}
+
+	@Test
+	void acceptsMaximumLengthInventoryProductId() {
+		String productId = "Az_9-".repeat(20);
+		var request = new CreateOrderRequest("C1", productId, 1);
+		var response = client.postForEntity(ORDERS, request, OrderResponse.class);
+		assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+		assertThat(response.getBody().productId()).isEqualTo(productId);
 	}
 
 	private void assertInvalidFields(CreateOrderRequest request) {
