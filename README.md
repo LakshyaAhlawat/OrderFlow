@@ -162,6 +162,92 @@ Set-Location .\services\inventory-service
 .\mvnw.cmd clean verify
 ```
 
+## Local Kafka and PostgreSQL infrastructure
+
+Run the PowerShell blocks from the repository root with Docker Desktop in Linux container mode. Follow [Configure PostgreSQL](#configure-postgresql) once and keep the credentials for existing volumes. The Order Service (8081) and Inventory Service (8082) run on Windows. Neither service needs to be running for these infrastructure checks.
+
+### Start and provision
+
+```powershell
+docker compose config --quiet
+if ($LASTEXITCODE) { throw 'Invalid Compose configuration' }
+docker compose up -d --wait --wait-timeout 120 order-db inventory-db kafka kafka-ui
+if ($LASTEXITCODE) { throw 'Infrastructure failed to start' }
+docker compose up --no-deps --exit-code-from kafka-init kafka-init
+if ($LASTEXITCODE) { throw 'Kafka topic initialization failed' }
+docker compose ps -a
+```
+
+The first command validates Compose without printing credentials. The long-running services should be healthy. The final startup step runs only the one-shot topic initializer and returns its exit code. `kafka-init` showing `Exited (0)` means success. Rerun that step after Kafka is healthy to create missing topics. It checks existing partition and replica counts and fails on a mismatch without deleting or resizing topics.
+
+| Client or service | Address | Purpose |
+| --- | --- | --- |
+| Windows applications | `localhost:9092` | Kafka bootstrap and advertised host address |
+| Compose clients, including Kafbat | `kafka:29092` | Internal Kafka bootstrap and advertised Docker DNS address |
+| KRaft controller | `kafka:29093` | Private metadata quorum, no host port |
+| Kafbat UI | [http://127.0.0.1:8080](http://127.0.0.1:8080) | Manage the `orderflow-local` cluster |
+| Order PostgreSQL | `127.0.0.1:5433` | `orderflow_orders` |
+| Inventory PostgreSQL | `127.0.0.1:5434` | `orderflow_inventory` |
+
+Kafka 4.3.1 runs one combined broker and controller. KRaft manages cluster metadata without ZooKeeper. Keep the cluster ID and node ID stable with the `kafka-data` volume mounted at `/var/lib/kafka/data`. The image's non-root user owns that path. A topic-list request checks broker readiness. Topic creation is explicit, with three default partitions and replication factor one. Consumer offsets and transaction state also use one replica, and the transaction log requires one in-sync replica.
+
+### Inspect the cluster
+
+```powershell
+docker compose config --quiet
+docker compose ps -a
+docker compose logs --tail 16 kafka-init
+(Invoke-WebRequest -UseBasicParsing -TimeoutSec 8 http://127.0.0.1:8080/).StatusCode
+(Invoke-RestMethod -TimeoutSec 8 http://127.0.0.1:8080/api/clusters) | Select-Object name,status,brokerCount
+docker compose exec -T kafka timeout 20 /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --list
+foreach ($name in 'order.created.v1','order.created.v1.DLT') {
+    docker compose exec -T kafka timeout 20 /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --describe --topic $name
+}
+Start-Process 'http://127.0.0.1:8080'
+```
+
+Expect HTTP 200, cluster status `ONLINE`, and one broker. Both the order event topic and its dead-letter topic (`.DLT`) should have partitions 0, 1 and 2 with leader, replica and in-sync replica all set to 1. The initializer creates and verifies `order.created.v1` and `order.created.v1.DLT`. No events are routed automatically.
+
+### Send a sample and check persistence
+
+Run this block in one PowerShell session. It creates a unique smoke topic and reads one message twice, including once after a broker restart. The CLI runs inside Docker. No local Kafka installation is required.
+
+```powershell
+$topic='orderflow-smoke-'+[guid]::NewGuid().ToString('N')
+$msg='of004a-'+[guid]::NewGuid().ToString('N')
+Write-Output "$topic $msg"
+docker compose exec -T kafka timeout 25 /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --topic $topic --partitions 1 --replication-factor 1
+if($LASTEXITCODE){throw 'create failed'}
+$msg | docker compose exec -T kafka timeout 25 /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server kafka:29092 --topic $topic
+if($LASTEXITCODE){throw 'produce failed'}
+function Confirm-SmokeMessage {
+    $result=docker compose exec -T kafka timeout 35 /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server kafka:29092 --topic $topic --from-beginning --max-messages 1 --timeout-ms 20000
+    if ($LASTEXITCODE -or $result -cne $msg) { throw "unexpected result $result" }
+    Write-Output "Matched $result"
+}
+Confirm-SmokeMessage
+docker compose restart -t 30 kafka
+if($LASTEXITCODE){throw 'restart failed'}
+docker compose up -d --wait --wait-timeout 100 kafka
+if($LASTEXITCODE){throw 'kafka unhealthy'}
+Confirm-SmokeMessage
+```
+
+Both reads should print the same marker. For a normal restart, use just the `restart` and `up --wait` commands above. Keep the named volume. Normal Kafka retention still applies. To remove only the smoke topic after verification, run this in the same session.
+
+```powershell
+if ($topic -cmatch '^orderflow-smoke-[a-f0-9]{32}$') {
+    docker compose exec -T kafka timeout 25 /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --delete --topic $topic
+}
+```
+
+### Troubleshooting and security
+
+- Kafka sends clients a broker address after initial contact. If bootstrap works but metadata requests time out, check the advertised address for that listener. Windows cannot normally resolve `kafka`. Inside the UI container, `localhost` points to the UI itself. Use the addresses in the table.
+- If a port is occupied, check `Get-NetTCPConnection -State Listen -LocalPort 9092,8080`. Keep the host mapping and advertised host port consistent. The controller port is for the quorum only.
+- For startup failures, inspect `docker compose logs --tail 60 kafka kafka-init kafka-ui`. If Kafka reports a cluster ID mismatch, check the original volume and ID before making changes.
+- Use only on a trusted development machine. Published ports bind to IPv4 loopback. Kafka uses plaintext without authentication, and the UI allows administrative changes without login. Other clients on the Compose network can reach Kafka. Keep sensitive data out of messages. One broker provides no failover.
+
 ## Business problem
 
 An order can arrive just as an item sells out, or a payment can fail after stock has been reserved. Fulfillment teams need to know which steps succeeded, what still needs attention, and what to tell the customer. OrderFlow aims to track those outcomes throughout the order lifecycle.
